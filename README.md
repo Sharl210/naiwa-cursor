@@ -42,9 +42,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install-cursors.ps1 -CursorS
 
 ### 指针大小是怎么生效的
 
-Windows 读取 `HKCU\Control Panel\Cursors\CursorBaseSize`（像素）决定基准尺寸，再从 `.cur` 内部挑最接近的档位渲染。脚本做两件事：按目标尺寸重绘全部 `.cur`，并把 `CursorBaseSize` 设成同一个值。因此既换了图，也换了系统使用的基准尺寸。
+光改注册表不会让指针变大，这是最容易踩的坑。Windows 把光标尺寸缓存在当前会话里，`SPI_SETCURSORS` 只重载光标文件，**不会重新读取** `CursorBaseSize`。要让新尺寸当场生效，必须走未公开的 `SystemParametersInfo(0x2029, 0, 像素值, SPIF_UPDATEINIFILE)`，它会按像素值重建光标缓存。
 
-改动立即刷新；个别程序若仍显示旧指针，注销并重新登录一次即可。
+脚本因此同时改四处状态，缺一处就可能「设了 128 但看起来还是 32」：
+
+| 位置 | 作用 |
+| --- | --- |
+| 重绘后的 `.cur` 文件 | 实际图形，含多档尺寸 |
+| `HKCU\Control Panel\Cursors\CursorBaseSize` | 按多少像素渲染 |
+| `HKCU\Control Panel\Cursors\Scheme Source` | 置 1 表示使用自定义方案，否则系统可能回落到内置档位 |
+| `HKCU\Software\Microsoft\Accessibility\CursorSize` | 设置界面的 1–15 档，会覆盖 `CursorBaseSize`，必须同步为对应档位 |
+| `SystemParametersInfo(0x2029)` | 让新尺寸立即生效，不需要注销 |
+
+`Accessibility\CursorSize` 的换算关系是 1 档 = 32 像素，每档递增 16，所以 128 像素对应第 7 档、256 像素对应第 15 档。`restore.cmd` 会把这一档也还原成 1。
+
+装完指针应当立即改变。若桌面上的指针仍是旧大小，把鼠标移到桌面上晃一下（部分程序会缓存自己的光标句柄）；仍有问题就再运行一次脚本。
 
 ## 文件说明
 

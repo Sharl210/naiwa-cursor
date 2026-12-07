@@ -551,8 +551,26 @@ try {
     New-Item -Path $schemeKey -Force | Out-Null
     Set-ItemProperty -Path $schemeKey -Name $schemeName -Value ($schemeValues -join ",")
 
-    # 关键一步：基准大小决定 Windows 按哪一档渲染，也是"自定义大小"生效的地方。
+    # 三处状态必须一起改，光标大小才会真正生效：
+    #   CursorBaseSize —— 按多少像素渲染
+    #   Scheme Source  —— 1 表示使用自定义方案（不改它，系统可能回落到内置档位）
+    #   Accessibility\CursorSize —— 设置界面的 1-15 档，会覆盖 CursorBaseSize，必须同步
     New-ItemProperty -Path $cursorKey -Name "CursorBaseSize" -Value $CursorSize -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $cursorKey -Name "Scheme Source" -Value 1 -PropertyType DWord -Force | Out-Null
+
+    # 1-15 档位：1 对应 32 像素，每档 16 像素。
+    if ($CursorSize -ge 32) {
+        $accessStep = [int][math]::Round(($CursorSize - 32) / 16.0) + 1
+    }
+    else {
+        $accessStep = 1
+    }
+    if ($accessStep -lt 1) { $accessStep = 1 }
+    if ($accessStep -gt 15) { $accessStep = 15 }
+
+    $accessKey = "HKCU:\Software\Microsoft\Accessibility"
+    New-Item -Path $accessKey -Force | Out-Null
+    New-ItemProperty -Path $accessKey -Name "CursorSize" -Value $accessStep -PropertyType DWord -Force | Out-Null
 
     Add-Type @"
 using System;
@@ -560,22 +578,36 @@ using System.Runtime.InteropServices;
 public static class NaiwaCursorRefresh {
     [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
     public static extern bool Apply(uint action, uint parameter, IntPtr data, uint flags);
+    [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
+    public static extern bool ApplySize(uint action, uint parameter, IntPtr data, uint flags);
 }
 "@
+    # 关键：SPI_SETCURSORS(0x0057) 只重载光标文件，不会重新读取 CursorBaseSize。
+    # 未公开的 0x2029 带非零 pvParam 才会按像素值重建光标缓存，这是"不用注销就生效"的那一步。
+    $applied = $false
+    try {
+        [NaiwaCursorRefresh]::ApplySize(0x2029, 0, [IntPtr]$CursorSize, 0x0001) | Out-Null
+        $applied = $true
+    }
+    catch { }
+
     try {
         [NaiwaCursorRefresh]::Apply(0x0057, 0, [IntPtr]::Zero, 0x0002) | Out-Null
+        $applied = $true
     }
-    catch {
-        # 刷新失败不影响已写入的配置，注销重新登录同样会生效。
+    catch { }
+
+    if (-not $applied) {
         Write-Host "提示: 即时刷新指针失败，注销并重新登录后生效。" -ForegroundColor Yellow
     }
 
     Write-Host ""
     Write-Host ("已安装: {0}" -f $schemeName) -ForegroundColor Green
-    Write-Host ("指针大小: {0} 像素" -f $CursorSize)
+    Write-Host ("指针大小: {0} 像素（可访问性档位 {1}/15）" -f $CursorSize, $accessStep)
     Write-Host ("文件位置: {0}" -f $installDir)
     Write-Host ""
-    Write-Host "如果指针大小没有立刻变化，注销并重新登录一次即可生效。"
+    Write-Host "指针应当已经立即改变，不需要注销。"
+    Write-Host "若仍是旧大小，把鼠标移到桌面上晃动一下；仍不生效再运行一次本脚本。"
     Write-Host "恢复系统默认指针: 运行 restore.cmd"
 }
 finally {

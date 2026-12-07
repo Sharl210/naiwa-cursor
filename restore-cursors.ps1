@@ -4,6 +4,7 @@ $schemeName = 'NaiwaCursors'
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $installDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Cursors\NaiwaCursors'
 $previousFile = Join-Path $installDir 'previous-base-size.txt'
+$restoreSize = 32
 $roles = @('Arrow','Help','AppStarting','Wait','Crosshair','IBeam','NWPen','No','SizeNS','SizeWE','SizeNWSE','SizeNESW','SizeAll','UpArrow','Hand','Pin','Person')
 
 $systemSchemesPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Cursors\Schemes'
@@ -29,6 +30,7 @@ try {
         $text = (Get-Content -LiteralPath $previousFile -Raw).Trim()
         if ([int]::TryParse($text, [ref]$restored) -and $restored -ge 16 -and $restored -le 256) {
             $cursorKey.SetValue('CursorBaseSize', $restored, [Microsoft.Win32.RegistryValueKind]::DWord)
+            $restoreSize = $restored
         }
     }
 } finally { $cursorKey.Close() }
@@ -48,6 +50,26 @@ public static class CursorReload {
 }
 "@
 }
+# 可访问性档位也要跟着还原，否则它会盖住 CursorBaseSize。
+try {
+    if ($restoreSize -ge 32) {
+        $accessStep = [int][math]::Round(($restoreSize - 32) / 16.0) + 1
+    }
+    else {
+        $accessStep = 1
+    }
+    if ($accessStep -lt 1) { $accessStep = 1 }
+    if ($accessStep -gt 15) { $accessStep = 15 }
+    $accessKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
+    if ($null -ne $accessKey) {
+        try {
+            $accessKey.SetValue('CursorSize', $accessStep, [Microsoft.Win32.RegistryValueKind]::DWord)
+        } finally { $accessKey.Close() }
+    }
+} catch { }
+
+# 与安装一致：0x2029 带像素值才会按新尺寸重建光标缓存，0x57 只重载文件。
+try { [CursorReload]::Apply(0x2029, 0, [IntPtr]$restoreSize, 1) | Out-Null } catch { }
 if (-not [CursorReload]::Apply(0x57, 0, [IntPtr]::Zero, 2)) { throw 'Cursor refresh failed.' }
 
 # 清理安装目录，下次安装会重新记录基准大小。
